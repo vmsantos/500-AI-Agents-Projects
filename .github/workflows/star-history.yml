@@ -1,0 +1,59 @@
+name: Star History
+
+# The chart lives on its own branch, star-chart: main is protected, so a push
+# there is rejected, and this keeps a commit per star out of its history.
+on:
+  watch:
+    types: [started]  # fires on every new star
+  schedule:
+    - cron: '30 2 * * *'  # daily, to catch unstars and log the day's total
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# During a burst of stars, let the current run finish and keep only the newest
+# waiting run: it reads the latest total anyway.
+concurrency:
+  group: star-history
+  cancel-in-progress: false
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify the generator still works
+        run: node scripts/star-history.mjs --self-check
+
+      # Fails rather than reseeding if the branch exists but cannot be fetched:
+      # history.json holds daily totals that GitHub cannot give us again.
+      - name: Load the star log
+        run: |
+          mkdir -p "$RUNNER_TEMP/chart"
+          refs="$(git ls-remote --heads origin star-chart)"
+          if [ -n "$refs" ]; then
+            git fetch --depth=1 origin star-chart
+            git show FETCH_HEAD:history.json > "$RUNNER_TEMP/chart/history.json"
+          fi
+
+      - name: Regenerate chart
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/star-history.mjs "$GITHUB_REPOSITORY" "$RUNNER_TEMP/chart/star-history.svg" "$RUNNER_TEMP/chart/history.json"
+
+      - name: Publish to the star-chart branch
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan star-chart-new
+          git rm -rfq --cached .
+          cp "$RUNNER_TEMP/chart/star-history.svg" "$RUNNER_TEMP/chart/history.json" .
+          git add -f star-history.svg history.json
+          git commit -q -m "chore: refresh star history chart"
+          git push --force origin HEAD:star-chart
